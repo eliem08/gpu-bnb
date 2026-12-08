@@ -71,6 +71,42 @@ SETUP = {
             ["usage", "LIC-00001", "--impressions", "250000", "--generations", "4000"],
         ],
     ),
+    "agent_ads": (
+        "shopbot",
+        [
+            ["revshare-set", "50"],
+            [
+                "campaign-add",
+                "Acme",
+                "Acme Trail Shoe",
+                "--intents",
+                "buy",
+                "--keywords",
+                "trail",
+                "shoes",
+                "--bid",
+                "5",
+                "--daily-budget",
+                "100",
+            ],
+            [
+                "campaign-add",
+                "Beta",
+                "Beta Trail Shoe",
+                "--intents",
+                "buy",
+                "--keywords",
+                "trail",
+                "shoes",
+                "--bid",
+                "5",
+                "--daily-budget",
+                "100",
+            ],
+            ["serve", "--query", "trail shoes", "--intent", "buy", "--agent", "shopbot"],
+            ["click", "I3"],
+        ],
+    ),
 }
 
 
@@ -171,7 +207,7 @@ class ConnectTests(unittest.TestCase):
             _, out = self.cli("payout-send")
             self.assertIn(f"paid {self.payee}", out)
             key = next(c[3] for c in fake.calls if c[1] == "/transfers")
-            self.assertTrue(key.startswith(("agent-work", "gpu-bnb", "chore-footage", "likeness-license")))
+            self.assertTrue(key.startswith(("agent-work", "gpu-bnb", "chore-footage", "likeness-license", "agent-ads")))
             # a retry with the same ledger state reuses the key, and Stripe answers with the first transfer
             again = connect.Connect(key="sk_test_platform", call=fake).transfer(
                 "acct_1TestPayee", 1, "usd", key, self.payee, "x"
