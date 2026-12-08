@@ -34,7 +34,7 @@ docker build -t gpu-bnb . && docker run -p 8000:8000 -e API_KEYS=sk_... -v gpu-b
 
 Every API call needs `Authorization: Bearer <key>` once any key exists; a server on a public address refuses to start without one. Calls are rate-limited per key (60/min, `--rate`) and metered: `gpu-bnb-web usage` prints calls per key for billing.
 
-Endpoints: `POST /api/demo`, `POST /api/search`, `POST /api/host-list`, `POST /api/find`, `POST /api/book`, `POST /api/cancel`, `POST /api/complete`, `POST /api/listings`, `POST /api/bookings`, `POST /api/payouts`, `POST /api/payee-onboard`, `POST /api/payee-status`, `POST /api/payout-send`, plus `GET /healthz` and `GET /api/spec` (machine-readable field list).
+Endpoints: `POST /api/demo`, `POST /api/search`, `POST /api/host-list`, `POST /api/find`, `POST /api/book`, `POST /api/cancel`, `POST /api/complete`, `POST /api/listings`, `POST /api/bookings`, `POST /api/payouts`, `POST /api/payee-onboard`, `POST /api/payee-status`, `POST /api/payout-send`, `POST /api/fund`, `POST /api/fund-status`, `POST /api/host-access`, `POST /api/access-run`, `POST /api/access`, plus `GET /healthz` and `GET /api/spec` (machine-readable field list).
 Files are sent as `{"name": ..., "content": ...}`, folders as `{"files": [...]}` or a base64 zip.
 
 ## Deploy and sell
@@ -117,6 +117,35 @@ gpu-bnb payout-send                                            # pay it
 - Transfers draw on the platform's Stripe balance, so the buyers' money has to be collected there first
   (Checkout, Payment Links or invoices). Stripe refuses a transfer the balance cannot cover.
 - It is built to Stripe's Connect API and tested against a stand-in, not yet against a live account.
+
+## Payment and access, start to finish
+
+```bash
+gpu-bnb book L1 ana --start 2026-12-20T18:00 --end 2026-12-20T22:00 --ssh-key "ssh-ed25519 AAAA... ana@laptop"
+gpu-bnb fund B2 --email ana@example.com        # Stripe Checkout link for the renter
+gpu-bnb host-access hal --webhook https://gpu1.hal.example/gpu-bnb   # prints the host's signing secret once
+gpu-bnb access-run                             # every minute from cron: grants and revokes that are due
+gpu-bnb access B2                              # granted? how to connect?
+gpu-bnb complete B2                            # refused until Stripe confirms the payment
+```
+
+- **Payment:** the renter pays the booking total through Stripe Checkout into the platform's balance, the
+  same account `payout-send` pays hosts from.
+  - A booking paid by card is completed, and given access, only once Stripe confirms the payment.
+  - `GPU_BNB_REQUIRE_FUNDING=1` makes that the rule for every booking.
+  - The Stripe webhook is `/stripe/funding` with `FUNDING_WEBHOOK_SECRET`, as in agent-work.
+- **Access:** at the booking's start, `access-run` sends the host's agent a signed "grant" with the renter's
+  SSH key. At the end, or on cancellation, it sends "revoke".
+  - Failures are retried on the next run and shown by `access`.
+  - Webhooks must be https on a public address, checked on every call, and redirects are not followed.
+- **The host's side:** `examples/host_agent.py` runs on the GPU machine behind HTTPS.
+  - It accepts only requests signed with the host's secret and less than 5 minutes old.
+  - It adds the key to `authorized_keys` tagged with the booking, and removes exactly that line. The host's
+    own keys are never touched.
+- **Tested end to end** on this machine: grant at 18:00 and revoke at 20:00 wrote and cleaned a real
+  `authorized_keys` file, and unsigned or old requests were refused.
+- **Not yet tested live:** no real GPU host or Stripe account yet. Access is SSH keys only; containers or
+  Jupyter tokens would need their own agent.
 
 ## Roadmap
 

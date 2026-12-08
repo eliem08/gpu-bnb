@@ -11,10 +11,24 @@ from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime
 
-from . import connect
+from . import access, connect, funding
 from .core import Booking, BookingError, Listing, Market
 
-OPS = ("host-list", "find", "book", "cancel", "complete", "listings", "bookings", "payouts", *connect.COMMANDS)
+OPS = (
+    "host-list",
+    "find",
+    "book",
+    "cancel",
+    "complete",
+    "listings",
+    "bookings",
+    "payouts",
+    "host-access",
+    "access-run",
+    "access",
+    *connect.COMMANDS,
+    *funding.COMMANDS,
+)
 
 
 def when(text: str) -> datetime:
@@ -94,6 +108,7 @@ def add_ops(sub):
     p.add_argument("renter")
     p.add_argument("--start", required=True)
     p.add_argument("--end", required=True)
+    p.add_argument("--ssh-key", help="the renter's SSH public key: given to the host for the booking's hours only")
     p = sub.add_parser("cancel", help="cancel a booking; the refund follows the cancellation policy")
     p.add_argument("booking_id")
     p.add_argument("--by", choices=["renter", "host"], default="renter")
@@ -104,6 +119,13 @@ def add_ops(sub):
     sub.add_parser("bookings", help="every booking and its status")
     sub.add_parser("payouts", help="what each host is owed, and refunds due to renters")
     connect.add_commands(sub)
+    funding.add_commands(sub, "booking_id")
+    p = sub.add_parser("host-access", help="where to send a host's access changes (prints the signing secret once)")
+    p.add_argument("host")
+    p.add_argument("--webhook", required=True, help="https address of the host's agent (examples/host_agent.py)")
+    p = sub.add_parser("access-run", help="grant and revoke access that is due (run every minute)")
+    p.add_argument("--now", help="pretend it is this time (for testing), e.g. 2026-12-01T18:00")
+    sub.add_parser("access", help="a booking's access: granted, revoked, how to connect").add_argument("booking_id")
     for name in OPS:
         sub.choices[name].add_argument("--store", default=store)
 
@@ -119,10 +141,14 @@ def run_ops(a) -> int:
         return connect.run_command(a, _earned, "gpu-bnb")
     try:
         m = load(a.store)
+        if a.cmd in funding.COMMANDS:
+            return _fund(m, a)
+        if a.cmd in ("host-access", "access-run", "access"):
+            return _access(m, a)
         _run(m, a)
         save(m, a.store)
         return 0
-    except BookingError as e:
+    except (BookingError, access.AccessError, funding.FundingError) as e:
         print(f"refused: {e}")
         return 1
 
@@ -145,14 +171,23 @@ def _run(m: Market, a):
             print("nothing free for that slot")
     elif c == "book":
         _get(m.listings, a.listing_id, "listing")
+        ac = access.Access(a.store)
+        if a.ssh_key:
+            ac.set_key("check", a.ssh_key)  # refuse a bad key before booking anything
+            ac.doc["bookings"].pop("check")
         b = m.book(a.listing_id, a.renter, when(a.start), when(a.end))
         print(f"{b.booking_id} confirmed: ${b.total:.2f} (host ${b.host_amount:.2f} + fee ${b.fee:.2f})")
+        if a.ssh_key:
+            ac.set_key(b.booking_id, a.ssh_key)
+            ac.save()
+            print(f"  access goes to the host at {b.start:%Y-%m-%d %H:%M} and is taken back at {b.end:%H:%M}")
     elif c == "cancel":
         _get(m.bookings, a.booking_id, "booking")
         b = m.cancel(a.booking_id, datetime.now(), a.by)
         print(f"{b.booking_id} cancelled by {a.by}: refund ${b.refund:.2f} of ${b.total:.2f}")
     elif c == "complete":
         _get(m.bookings, a.booking_id, "booking")
+        _require_paid(a.store, a.booking_id)
         b = m.complete(a.booking_id, a.interrupted_hours)
         print(f"{b.booking_id} completed" + (f"; refund ${b.refund:.2f} for the interruption" if b.refund else ""))
     elif c == "listings":
@@ -182,3 +217,68 @@ def _run(m: Market, a):
 def _earned(store: str) -> dict:
     """Cumulative amounts owed to each host (the ledger only ever adds to them)."""
     return {h: v for h, v in load(store).payouts.items() if v > 0}
+
+
+def _paid_fn(store: str):
+    fb = funding.Funding(store)
+    required = os.environ.get("GPU_BNB_REQUIRE_FUNDING") == "1"
+    return lambda bid: fb.paid(bid) if (fb.get(bid) or required) else True
+
+
+def _require_paid(store: str, booking_id: str):
+    rec = funding.Funding(store).get(booking_id)
+    if rec and rec["state"] != "paid":
+        raise BookingError(f"{booking_id}: the renter's card payment is {rec['state']}; see fund-status {booking_id}")
+    if not rec and os.environ.get("GPU_BNB_REQUIRE_FUNDING") == "1":
+        raise BookingError(f"{booking_id} was not paid through Stripe; send the renter the link from fund")
+
+
+def _fund(m: Market, a) -> int:
+    b = _get(m.bookings, a.booking_id, "booking")
+    fb = funding.Funding(a.store)
+    if a.cmd == "fund":
+        if b.status != "confirmed":
+            raise BookingError(f"{a.booking_id} is {b.status}; only a confirmed booking is paid for")
+        name = f"GPU booking {b.booking_id}: {b.start:%Y-%m-%d %H:%M} to {b.end:%Y-%m-%d %H:%M}"
+        rec = fb.checkout(a.booking_id, b.total, a.currency, name, "gpu-bnb", a.email)
+        fb.save()
+        print(f"{a.booking_id}: send {b.renter} this link to pay {rec['amount']:,.2f} {rec['currency'].upper()}:")
+        print(f"  {rec['url']}")
+        return 0
+    rec = fb.refresh(a.booking_id)
+    fb.save()
+    print(f"{a.booking_id}: card payment {rec['state']} ({rec['amount']:,.2f} {rec['currency'].upper()})")
+    return 0 if rec["state"] == "paid" else 1
+
+
+def _access(m: Market, a) -> int:
+    ac = access.Access(a.store)
+    if a.cmd == "host-access":
+        if not any(l.host == a.host for l in m.listings.values()):
+            raise BookingError(f"no listing by host {a.host!r}")
+        secret = ac.set_host(a.host, a.webhook)
+        ac.save()
+        print(f"{a.host}: access changes go to {a.webhook}")
+        print(f"  signing secret (shown once; set it as GPU_BNB_SECRET on the host's agent): {secret}")
+        return 0
+    if a.cmd == "access-run":
+        lines = ac.run(m, when(a.now) if a.now else datetime.now(), _paid_fn(a.store))
+        ac.save()
+        for line in lines:
+            print(line)
+        if not lines:
+            print("nothing due")
+        return 1 if any("failed" in line or "not sent" in line for line in lines) else 0
+    b = _get(m.bookings, a.booking_id, "booking")
+    rec = ac.doc["bookings"].get(a.booking_id)
+    if not rec:
+        print(f"{a.booking_id}: no SSH key given at booking, so access is arranged with the host directly")
+        return 0
+    state = "revoked" if rec.get("revoked") else "granted" if rec.get("granted") else "not yet granted"
+    print(f"{a.booking_id} ({b.status}, {b.start:%Y-%m-%d %H:%M} to {b.end:%H:%M}): access {state}")
+    c = rec.get("connect") or {}
+    if c.get("host") and state == "granted":
+        print(f"  connect: ssh {c.get('user') + '@' if c.get('user') else ''}{c['host']} -p {c.get('port', 22)}")
+    if rec.get("last_error"):
+        print(f"  last problem: {rec['last_error']}")
+    return 0
