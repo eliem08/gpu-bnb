@@ -118,6 +118,24 @@ gpu-bnb payout-send                                            # pay it
   (Checkout, Payment Links or invoices). Stripe refuses a transfer the balance cannot cover.
 - It is built to Stripe's Connect API and tested against a stand-in, not yet against a live account.
 
+## Useful before you have many hosts
+
+```bash
+gpu-bnb market-rates                         # what popular GPUs rent for right now (Vast.ai, public prices)
+#   RTX 4090   15 offers  $0.34 / $0.40 / $0.43 per hour  (25th / median / 75th)
+#   your L1 RTX 4090 at $0.60/h is above the middle half of the market
+gpu-bnb find --start 2026-12-20T18:00 --end 2026-12-20T20:00 --min-vram 24 --market
+```
+
+- **Hosts price against the market:** `market-rates` reads live single-GPU on-demand offers for ten popular
+  models (or one with `--gpu`), gives quartile prices, and says where each of your listings sits.
+  - The overview is kept for 10 minutes, so repeat calls answer at once.
+  - A model whose query times out is skipped, not fatal.
+- **Renters are not turned away:** `find --market` adds the cheapest live outside offers that fit after your
+  own listings. With `VAST_REFERRAL_ID` set, the link carries your referral ID.
+- **Read-only:** nothing is rented through the outside market by this tool, and fractional GPU slices are left
+  out. Checked live on 9 Dec 2026, when RTX 4090s were $0.34 to $0.43 an hour.
+
 ## Payment and access, start to finish
 
 ```bash

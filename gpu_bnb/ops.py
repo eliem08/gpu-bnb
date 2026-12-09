@@ -26,6 +26,7 @@ OPS = (
     "host-access",
     "access-run",
     "access",
+    "market-rates",
     *connect.COMMANDS,
     *funding.COMMANDS,
 )
@@ -103,6 +104,10 @@ def add_ops(sub):
     p.add_argument("--gpu")
     p.add_argument("--region")
     p.add_argument("--max-price", type=float)
+    p.add_argument("--market", action="store_true", help="also show the cheapest live offers on Vast.ai")
+    p = sub.add_parser("market-rates", help="what single GPUs rent for right now on a public market (Vast.ai)")
+    p.add_argument("--gpu", help="one model, e.g. 'RTX 4090'")
+    p.add_argument("--top", type=int, default=15)
     p = sub.add_parser("book", help="reserve a listing for a slot")
     p.add_argument("listing_id")
     p.add_argument("renter")
@@ -169,6 +174,8 @@ def _run(m: Market, a):
             )
         if not found:
             print("nothing free for that slot")
+        if a.market:
+            _market_offers(start, end, a)
     elif c == "book":
         _get(m.listings, a.listing_id, "listing")
         ac = access.Access(a.store)
@@ -190,6 +197,34 @@ def _run(m: Market, a):
         _require_paid(a.store, a.booking_id)
         b = m.complete(a.booking_id, a.interrupted_hours)
         print(f"{b.booking_id} completed" + (f"; refund ${b.refund:.2f} for the interruption" if b.refund else ""))
+    elif c == "market-rates":
+        from .market import MarketError, cached_overview, offers, rates
+
+        age = 0
+        try:
+            if a.gpu:
+                rows = rates(offers(a.gpu, limit=200, cheapest=False))
+            else:
+                rows, age = cached_overview(a.store)
+        except MarketError as e:
+            raise BookingError(str(e)) from None
+        if not rows:
+            print("no live offers for that GPU")
+        for r in rows[: max(1, a.top)]:
+            print(
+                f"{r['gpu']:<20}{r['offers']:>5} offers  ${r['p25']:.2f} / ${r['median']:.2f} / ${r['p75']:.2f} per hour"
+                "  (25th / median / 75th)"
+            )
+        mine = [l for l in m.listings.values() if not a.gpu or l.gpu.lower() == a.gpu.lower()]
+        by = {r["gpu"].lower(): r for r in rows}
+        for l in mine:
+            r = by.get(l.gpu.lower())
+            if r:
+                where = "below" if l.hourly < r["p25"] else "above" if l.hourly > r["p75"] else "within"
+                print(f"  your {l.listing_id} {l.gpu} at ${l.hourly:.2f}/h is {where} the middle half of the market")
+        print(
+            f"Vast.ai on-demand prices{f', fetched {age // 60} min ago' if age >= 60 else ', live'}; they change within minutes"
+        )
     elif c == "listings":
         for l in m.listings.values():
             hours = ", ".join(f"{s}-{e}" for s, e in l.windows)
@@ -282,3 +317,23 @@ def _access(m: Market, a) -> int:
     if rec.get("last_error"):
         print(f"  last problem: {rec['last_error']}")
     return 0
+
+
+def _market_offers(start, end, a):
+    from .market import MarketError, link, offers
+
+    hours = (end - start).total_seconds() / 3600
+    try:
+        found = offers(a.gpu, a.min_vram, limit=50)
+    except MarketError as e:
+        print(f"market: {e}")
+        return
+    if a.max_price is not None:
+        found = [o for o in found if o["hourly"] * hours <= a.max_price]
+    for o in found[:5]:
+        print(
+            f"  market  {o['gpu']:<16}{o['vram_gb']:>3}GB  ${o['hourly'] * hours:>8.2f} total  "
+            f"{o['reliability']:.0%} reliable  {o['region']}  on Vast.ai: {link(o['id'])}"
+        )
+    if not found:
+        print("  market: no live outside offer fits")
