@@ -34,7 +34,7 @@ docker build -t gpu-bnb . && docker run -p 8000:8000 -e API_KEYS=sk_... -v gpu-b
 
 Every API call needs `Authorization: Bearer <key>` once any key exists; a server on a public address refuses to start without one. Calls are rate-limited per key (60/min, `--rate`) and metered: `gpu-bnb-web usage` prints calls per key for billing.
 
-Endpoints: `POST /api/demo`, `POST /api/search`, `POST /api/host-list`, `POST /api/find`, `POST /api/book`, `POST /api/cancel`, `POST /api/complete`, `POST /api/listings`, `POST /api/bookings`, `POST /api/payouts`, `POST /api/payee-onboard`, `POST /api/payee-status`, `POST /api/payout-send`, `POST /api/fund`, `POST /api/fund-status`, `POST /api/host-access`, `POST /api/access-run`, `POST /api/access`, plus `GET /healthz` and `GET /api/spec` (machine-readable field list).
+Endpoints: `POST /api/demo`, `POST /api/search`, `POST /api/host-list`, `POST /api/find`, `POST /api/market-rates`, `POST /api/book`, `POST /api/cancel`, `POST /api/complete`, `POST /api/listings`, `POST /api/bookings`, `POST /api/payouts`, `POST /api/payee-onboard`, `POST /api/payee-status`, `POST /api/payout-send`, `POST /api/fund`, `POST /api/fund-status`, `POST /api/host-access`, `POST /api/access-run`, `POST /api/access`, plus `GET /healthz` and `GET /api/spec` (machine-readable field list).
 Files are sent as `{"name": ..., "content": ...}`, folders as `{"files": [...]}` or a base64 zip.
 
 ## Deploy and sell
